@@ -169,6 +169,51 @@ export async function listActivities(opts: {
   return (await res.json()) as Activity[];
 }
 
+export type ActivityStreams = {
+  distance?: number[];
+  time?: number[];
+  altitude?: number[];
+  heartrate?: number[];
+  velocity_smooth?: number[];
+  latlng?: [number, number][];
+};
+
+type StreamPayload = {
+  [key: string]: { data: unknown[] } | undefined;
+};
+
+const DEFAULT_STREAM_KEYS = [
+  'distance',
+  'time',
+  'altitude',
+  'heartrate',
+  'velocity_smooth',
+  'latlng',
+];
+
+export async function fetchActivityStreams(opts: {
+  accessToken: string;
+  id: number;
+  keys?: string[];
+}): Promise<ActivityStreams> {
+  const keys = (opts.keys ?? DEFAULT_STREAM_KEYS).join(',');
+  const url = `${API_BASE}/activities/${opts.id}/streams?keys=${encodeURIComponent(keys)}&key_by_type=true`;
+  const res = await fetch(url, {
+    headers: { authorization: `Bearer ${opts.accessToken}` },
+  });
+  await ensureOk(res);
+  const payload = (await res.json()) as StreamPayload;
+  const out: ActivityStreams = {};
+  if (payload.distance?.data) out.distance = payload.distance.data as number[];
+  if (payload.time?.data) out.time = payload.time.data as number[];
+  if (payload.altitude?.data) out.altitude = payload.altitude.data as number[];
+  if (payload.heartrate?.data) out.heartrate = payload.heartrate.data as number[];
+  if (payload.velocity_smooth?.data)
+    out.velocity_smooth = payload.velocity_smooth.data as number[];
+  if (payload.latlng?.data) out.latlng = payload.latlng.data as [number, number][];
+  return out;
+}
+
 export async function updateActivity(opts: {
   accessToken: string;
   id: number;
@@ -194,4 +239,62 @@ export async function updateActivity(opts: {
   });
   await ensureOk(res);
   return (await res.json()) as Activity;
+}
+
+export type GearSummary = {
+  id: string;
+  primary: boolean;
+  name: string;
+  resource_state: number;
+  distance: number;
+};
+
+export type AthleteWithGear = {
+  id: number;
+  firstname: string;
+  lastname: string;
+  bikes: GearSummary[];
+  shoes: GearSummary[];
+};
+
+export async function fetchAthleteWithGear(opts: {
+  accessToken: string;
+}): Promise<AthleteWithGear> {
+  const res = await fetch(`${API_BASE}/athlete`, {
+    headers: { authorization: `Bearer ${opts.accessToken}` },
+  });
+  await ensureOk(res);
+  const data = (await res.json()) as {
+    id: number;
+    firstname: string;
+    lastname: string;
+    bikes?: GearSummary[];
+    shoes?: GearSummary[];
+  };
+  return {
+    id: data.id,
+    firstname: data.firstname,
+    lastname: data.lastname,
+    bikes: data.bikes ?? [],
+    shoes: data.shoes ?? [],
+  };
+}
+
+export type GearDetail = GearSummary & {
+  brand_name?: string | null;
+  model_name?: string | null;
+  description?: string | null;
+  frame_type?: number | null;
+  retired?: boolean;
+};
+
+export async function fetchGearDetail(opts: {
+  accessToken: string;
+  gearId: string;
+}): Promise<GearDetail> {
+  const res = await fetch(`${API_BASE}/gear/${encodeURIComponent(opts.gearId)}`, {
+    headers: { authorization: `Bearer ${opts.accessToken}` },
+  });
+  await ensureOk(res);
+  return (await res.json()) as GearDetail;
 }
