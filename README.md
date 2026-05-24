@@ -1,36 +1,32 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# strava-ui
 
-## Getting Started
+A local web UI for managing your Strava activities. Search, filter, and bulk-edit visibility/title/type for activities. Built because the Strava website and app make bulk operations painful.
 
-First, run the development server:
+## Setup
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
-```
+1. Create a Strava API app at https://www.strava.com/settings/api with Authorization Callback Domain `localhost`.
+2. `cp .env.example .env.local` and fill in `STRAVA_CLIENT_ID` and `STRAVA_CLIENT_SECRET`.
+3. `npm install`
+4. `npm run dev`
+5. Open http://localhost:3000 and click "Connect Strava".
+6. After authorizing, click "Sync activities" to pull your activity history into the local SQLite cache (`data/strava.db`).
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+## What it does
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+- List, search, and filter your activities
+- Bulk-edit visibility (everyone / followers / only me)
+- Bulk-edit name and sport type
+- Bulk-toggle commute and trainer flags
+- All operations go through the official Strava API
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+## Rate limits
 
-## Learn More
+Strava free tier allows 100 requests per 15 minutes and 1000 per day. The app batches updates with a small delay between requests, so bulk-editing thousands of activities runs overnight rather than failing instantly.
 
-To learn more about Next.js, take a look at the following resources:
+## Data
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+All data lives in `data/strava.db` (SQLite). Nothing is sent anywhere except to `api.strava.com`. Tokens are stored locally. To reset, delete `data/`.
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+## Stack
 
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+Next.js 16 (App Router) + Tailwind + better-sqlite3.
