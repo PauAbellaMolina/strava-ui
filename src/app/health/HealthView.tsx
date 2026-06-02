@@ -197,7 +197,7 @@ export default function HealthView() {
                 <XAxis dataKey="date" tick={{ fontSize: 11 }} minTickGap={24} />
                 <YAxis tick={{ fontSize: 11 }} />
                 <Tooltip />
-                <Area type="monotone" dataKey="hours" stroke="#6366f1" fill="#6366f155" />
+                <Area type="monotone" dataKey="hours" stroke="#6366f1" fill="#6366f155" connectNulls />
               </AreaChart>
             </ChartCard>
 
@@ -207,8 +207,8 @@ export default function HealthView() {
                 <XAxis dataKey="date" tick={{ fontSize: 11 }} minTickGap={24} />
                 <YAxis domain={[0, 100]} tick={{ fontSize: 11 }} />
                 <Tooltip />
-                <Area type="monotone" dataKey="bbHigh" stroke="#10b981" fill="#10b98133" />
-                <Area type="monotone" dataKey="bbLow" stroke="#f59e0b" fill="#f59e0b33" />
+                <Area type="monotone" dataKey="bbHigh" stroke="#10b981" fill="#10b98133" connectNulls />
+                <Area type="monotone" dataKey="bbLow" stroke="#f59e0b" fill="#f59e0b33" connectNulls />
               </AreaChart>
             </ChartCard>
 
