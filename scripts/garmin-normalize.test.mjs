@@ -89,3 +89,19 @@ test('normalizeVo2max reads running and cycling', () => {
   assert.deepEqual(normalizeVo2max(raw), { running_vo2max: 51.2, cycling_vo2max: 48.0 });
   assert.deepEqual(normalizeVo2max([]), { running_vo2max: null, cycling_vo2max: null });
 });
+
+test('normalizeDailySummary: present-but-invalid intensity -> null', () => {
+  assert.equal(normalizeDailySummary({ moderateIntensityMinutes: NaN, vigorousIntensityMinutes: 'x' }).intensity_minutes, null);
+});
+
+test('normalizeDailySummary: only one intensity field present', () => {
+  assert.equal(normalizeDailySummary({ vigorousIntensityMinutes: 10 }).intensity_minutes, 20);
+  assert.equal(normalizeDailySummary({ moderateIntensityMinutes: 30 }).intensity_minutes, 30);
+});
+
+test('normalizers tolerate null root', () => {
+  assert.equal(normalizeDailySummary(null).steps, null);
+  assert.equal(normalizeSleep(null).total_seconds, null);
+  assert.equal(normalizeReadiness(null).readiness_score, null);
+  assert.equal(normalizeVo2max(null).running_vo2max, null);
+});

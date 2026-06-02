@@ -2,17 +2,17 @@
 // Every accessor tolerates missing/undefined input and yields null.
 
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+// int() rounds — Garmin sometimes returns floats like 52.0
 const int = (v) => (typeof v === 'number' && Number.isFinite(v) ? Math.round(v) : null);
 const str = (v) => (typeof v === 'string' && v.length > 0 ? v : null);
 
 export function normalizeDailySummary(raw) {
   const r = raw ?? {};
-  const moderate = num(r.moderateIntensityMinutes) ?? 0;
-  const vigorous = num(r.vigorousIntensityMinutes) ?? 0;
+  const moderate = num(r.moderateIntensityMinutes);
+  const vigorous = num(r.vigorousIntensityMinutes);
+  // WHO/Garmin convention: vigorous intensity minutes count double
   const intensity =
-    r.moderateIntensityMinutes == null && r.vigorousIntensityMinutes == null
-      ? null
-      : moderate + vigorous * 2;
+    moderate === null && vigorous === null ? null : (moderate ?? 0) + (vigorous ?? 0) * 2;
   return {
     steps: int(r.totalSteps),
     floors: int(r.floorsAscended),
