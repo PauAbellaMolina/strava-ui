@@ -6,7 +6,8 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "visibility": "node scripts/visibility-tool.mjs apply"
+    "visibility": "node scripts/visibility-tool.mjs apply",
+    "garmin:sync": "node scripts/garmin-sync.mjs"
   },
   "dependencies": {
     "@mapbox/polyline": "^1.2.1",
