@@ -50,6 +50,23 @@ function printLaunchHint() {
   console.error('Then log into Garmin Connect (connect.garmin.com) and re-run this command.');
 }
 
+// GET JSON from a connect.garmin.com path using the captured headers + the browser's
+// cookies (context.request shares the CDP context's cookie jar). Returns null on 204/404.
+async function fetchJson(context, headers, path) {
+  const res = await context.request.get(`${GARMIN_BASE}${path}`, { headers });
+  if (res.status() === 204 || res.status() === 404) return null;
+  if (!res.ok()) {
+    throw new Error(`GET ${path} -> HTTP ${res.status()}`);
+  }
+  const text = await res.text();
+  if (!text) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
 // Open a Garmin page and capture the Authorization (and related) headers that the
 // SPA attaches to its own API calls. Returns { headers, displayName }.
 async function captureAuth(context) {
@@ -73,6 +90,7 @@ async function captureAuth(context) {
 
   await page.goto(`${GARMIN_BASE}/modern/`, { waitUntil: 'domcontentloaded' });
   // Give the SPA time to fire its authenticated XHRs.
+  // poll up to 40 × 250 ms = 10 s for the SPA to fire an authenticated request
   for (let i = 0; i < 40 && !captured.headers; i++) {
     await page.waitForTimeout(250);
   }
@@ -97,23 +115,6 @@ async function captureAuth(context) {
   return { headers: captured.headers, displayName };
 }
 
-// GET JSON from a connect.garmin.com path using the captured headers + the browser's
-// cookies (context.request shares the CDP context's cookie jar). Returns null on 204/404.
-async function fetchJson(context, headers, path) {
-  const res = await context.request.get(`${GARMIN_BASE}${path}`, { headers });
-  if (res.status() === 204 || res.status() === 404) return null;
-  if (!res.ok()) {
-    throw new Error(`GET ${path} -> HTTP ${res.status()}`);
-  }
-  const text = await res.text();
-  if (!text) return null;
-  try {
-    return JSON.parse(text);
-  } catch {
-    return null;
-  }
-}
-
 async function runInspect(context) {
   const page = await context.newPage();
   const seen = new Set();
@@ -130,7 +131,7 @@ async function runInspect(context) {
   await page.goto(`${GARMIN_BASE}/modern/`, { waitUntil: 'domcontentloaded' });
   console.log('Inspect mode: navigate Garmin Connect (sleep, HRV, training readiness pages).');
   console.log('Observed service endpoints will print here. Press Ctrl+C when done.');
-  await page.waitForTimeout(120000);
+  await page.waitForTimeout(120000); // wait up to 2 minutes
   await page.close().catch(() => {});
 }
 
@@ -140,7 +141,6 @@ async function runSync(context, since) {
   console.log(`Syncing ${dates.length} day(s) for ${displayName}...`);
 
   const db = openDb();
-  const now = Date.now();
   const failures = [];
 
   for (const date of dates) {
@@ -160,7 +160,7 @@ async function runSync(context, since) {
         ...normalizeHrv(hrv),
         ...normalizeReadiness(readiness),
         raw_json: JSON.stringify({ summary, hrv, readiness }),
-        updated_at: now,
+        updated_at: Date.now(),
       };
       upsertDaily(db, dailyRow);
 
@@ -174,7 +174,7 @@ async function runSync(context, since) {
           date,
           ...normalizeSleep(sleep),
           raw_json: JSON.stringify(sleep),
-          updated_at: now,
+          updated_at: Date.now(),
         });
       }
 
@@ -188,7 +188,7 @@ async function runSync(context, since) {
           date,
           ...vo2row,
           raw_json: JSON.stringify(vo2),
-          updated_at: now,
+          updated_at: Date.now(),
         });
       }
 
@@ -221,6 +221,7 @@ async function main() {
   const context = browser.contexts()[0];
   if (!context) {
     console.error('No browser context found over CDP.');
+    await browser.close().catch(() => {});
     process.exit(1);
   }
 
