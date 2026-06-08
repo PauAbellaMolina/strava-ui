@@ -1,5 +1,7 @@
 #!/usr/bin/env node
-import { chromium } from 'playwright';
+import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { openDb, upsertDaily, upsertSleep, upsertVo2max } from './garmin-store.mjs';
 import {
   normalizeDailySummary,
@@ -9,232 +11,94 @@ import {
   normalizeVo2max,
 } from './garmin-normalize.mjs';
 
-const CDP_PORT = process.env.CDP_PORT ?? '9222';
-const CDP_URL = `http://localhost:${CDP_PORT}`;
-const GARMIN_BASE = 'https://connect.garmin.com';
-
-function parseArgs(argv) {
-  const args = { since: null, inspect: false };
-  for (const a of argv) {
-    if (a === '--inspect') args.inspect = true;
-    else if (a.startsWith('--since=')) args.since = a.slice('--since='.length);
-  }
-  return args;
+function pythonBin() {
+  if (process.env.GARMIN_PYTHON) return process.env.GARMIN_PYTHON;
+  const venv = join(process.cwd(), '.venv', 'bin', 'python3');
+  return existsSync(venv) ? venv : 'python3';
 }
 
-// Returns an array of YYYY-MM-DD strings from `since` (or 30 days ago) up to today, inclusive.
-function dateRange(since) {
-  const today = new Date();
-  today.setUTCHours(0, 0, 0, 0);
-  let start;
-  if (since) {
-    start = new Date(`${since}T00:00:00Z`);
-    if (Number.isNaN(start.getTime())) throw new Error(`Invalid --since date: ${since}`);
-  } else {
-    start = new Date(today);
-    start.setUTCDate(start.getUTCDate() - 29); // last 30 days inclusive
-  }
-  const out = [];
-  for (let d = new Date(start); d <= today; d.setUTCDate(d.getUTCDate() + 1)) {
-    out.push(d.toISOString().slice(0, 10));
-  }
-  return out;
-}
-
-function printLaunchHint() {
-  console.error(`Could not connect to ${CDP_URL}.`);
-  console.error('Quit Arc completely (Cmd+Q), then relaunch with remote debugging enabled:');
-  console.error('');
-  console.error('  open -a Arc --args --remote-debugging-port=9222');
-  console.error('');
-  console.error('Then log into Garmin Connect (connect.garmin.com) and re-run this command.');
-}
-
-// GET JSON from a connect.garmin.com path using the captured headers + the browser's
-// cookies (context.request shares the CDP context's cookie jar). Returns null on 204/404.
-async function fetchJson(context, headers, path) {
-  const res = await context.request.get(`${GARMIN_BASE}${path}`, { headers });
-  if (res.status() === 204 || res.status() === 404) return null;
-  if (!res.ok()) {
-    throw new Error(`GET ${path} -> HTTP ${res.status()}`);
-  }
-  const text = await res.text();
-  if (!text) return null;
-  try {
-    return JSON.parse(text);
-  } catch {
-    return null;
-  }
-}
-
-// Open a Garmin page and capture the Authorization (and related) headers that the
-// SPA attaches to its own API calls. Returns { headers, displayName }.
-async function captureAuth(context) {
-  const page = await context.newPage();
-  const captured = { headers: null };
-
-  page.on('request', (req) => {
-    const url = req.url();
-    if (captured.headers) return;
-    if (url.includes('connect.garmin.com') && /-service\//.test(url)) {
-      const h = req.headers();
-      if (h.authorization) {
-        // Keep only the headers the backend needs; drop hop-by-hop/host ones.
-        captured.headers = {};
-        for (const k of ['authorization', 'di-backend', 'nk', 'x-app-ver', 'x-lang']) {
-          if (h[k]) captured.headers[k] = h[k];
-        }
-      }
-    }
+function ingestRecord(db, rec) {
+  const now = Date.now();
+  const { date } = rec;
+  upsertDaily(db, {
+    date,
+    ...normalizeDailySummary(rec.summary),
+    ...normalizeHrv(rec.hrv),
+    ...normalizeReadiness(rec.readiness),
+    raw_json: JSON.stringify({ summary: rec.summary, hrv: rec.hrv, readiness: rec.readiness }),
+    updated_at: now,
   });
-
-  await page.goto(`${GARMIN_BASE}/modern/`, { waitUntil: 'domcontentloaded' });
-  // Give the SPA time to fire its authenticated XHRs.
-  // poll up to 40 × 250 ms = 10 s for the SPA to fire an authenticated request
-  for (let i = 0; i < 40 && !captured.headers; i++) {
-    await page.waitForTimeout(250);
+  if (rec.sleep) {
+    upsertSleep(db, {
+      date,
+      ...normalizeSleep(rec.sleep),
+      raw_json: JSON.stringify(rec.sleep),
+      updated_at: now,
+    });
   }
-
-  if (!captured.headers) {
-    await page.close().catch(() => {});
-    throw new Error(
-      'Could not capture a Garmin auth token. Make sure you are logged into ' +
-        'Garmin Connect (connect.garmin.com) in Arc, then re-run.',
-    );
-  }
-
-  // Fetch the social profile to learn the displayName used in per-user endpoints.
-  const profile = await fetchJson(context, captured.headers, '/userprofile-service/socialProfile');
-  const displayName = profile?.displayName ?? null;
-  if (!displayName) {
-    await page.close().catch(() => {});
-    throw new Error('Captured auth but could not read displayName from socialProfile.');
-  }
-
-  await page.close().catch(() => {});
-  return { headers: captured.headers, displayName };
-}
-
-async function runInspect(context) {
-  const page = await context.newPage();
-  const seen = new Set();
-  page.on('request', (req) => {
-    const url = req.url();
-    if (url.includes('connect.garmin.com') && /-service\//.test(url)) {
-      const clean = url.split('?')[0];
-      if (!seen.has(clean)) {
-        seen.add(clean);
-        console.log(url);
-      }
-    }
-  });
-  await page.goto(`${GARMIN_BASE}/modern/`, { waitUntil: 'domcontentloaded' });
-  console.log('Inspect mode: navigate Garmin Connect (sleep, HRV, training readiness pages).');
-  console.log('Observed service endpoints will print here. Press Ctrl+C when done.');
-  await page.waitForTimeout(120000); // wait up to 2 minutes
-  await page.close().catch(() => {});
-}
-
-async function runSync(context, since) {
-  const { headers, displayName } = await captureAuth(context);
-  const dates = dateRange(since);
-  console.log(`Syncing ${dates.length} day(s) for ${displayName}...`);
-
-  const db = openDb();
-  const failures = [];
-
-  for (const date of dates) {
-    try {
-      // --- daily-domain sources (merged into one garmin_daily row) ---
-      const summary = await fetchJson(
-        context, headers,
-        `/usersummary-service/usersummary/daily/${displayName}?calendarDate=${date}`,
-      );
-      const hrv = await fetchJson(context, headers, `/hrv-service/hrv/${date}`);
-      const readiness = await fetchJson(
-        context, headers, `/metrics-service/metrics/trainingreadiness/${date}`,
-      );
-      const dailyRow = {
-        date,
-        ...normalizeDailySummary(summary),
-        ...normalizeHrv(hrv),
-        ...normalizeReadiness(readiness),
-        raw_json: JSON.stringify({ summary, hrv, readiness }),
-        updated_at: Date.now(),
-      };
-      upsertDaily(db, dailyRow);
-
-      // --- sleep ---
-      const sleep = await fetchJson(
-        context, headers,
-        `/wellness-service/wellness/dailySleepData/${displayName}?date=${date}&nonSleepBufferMinutes=60`,
-      );
-      if (sleep) {
-        upsertSleep(db, {
-          date,
-          ...normalizeSleep(sleep),
-          raw_json: JSON.stringify(sleep),
-          updated_at: Date.now(),
-        });
-      }
-
-      // --- vo2max ---
-      const vo2 = await fetchJson(
-        context, headers, `/metrics-service/metrics/maxmet/daily/${date}/${date}`,
-      );
-      const vo2row = normalizeVo2max(vo2);
-      if (vo2row.running_vo2max != null || vo2row.cycling_vo2max != null) {
-        upsertVo2max(db, {
-          date,
-          ...vo2row,
-          raw_json: JSON.stringify(vo2),
-          updated_at: Date.now(),
-        });
-      }
-
-      console.log(`  ${date} ok`);
-    } catch (err) {
-      failures.push({ date, message: err.message });
-      console.error(`  ${date} FAILED: ${err.message}`);
-    }
-    await new Promise((r) => setTimeout(r, 400)); // polite delay
-  }
-
-  db.close();
-  if (failures.length === 0) {
-    console.log(`Done. ${dates.length} day(s) synced.`);
-  } else {
-    console.log(`Done with ${failures.length} failure(s). Re-run to retry (upserts are idempotent).`);
+  const vo2 = normalizeVo2max(rec.vo2);
+  if (vo2.running_vo2max != null || vo2.cycling_vo2max != null) {
+    upsertVo2max(db, {
+      date,
+      ...vo2,
+      raw_json: JSON.stringify(rec.vo2),
+      updated_at: now,
+    });
   }
 }
 
 async function main() {
-  const args = parseArgs(process.argv.slice(2));
+  const scriptPath = join(process.cwd(), 'scripts', 'garmin_fetch.py');
+  const bin = pythonBin();
+  // stdin inherited so first-run login prompts work; stdout piped for NDJSON; stderr inherited for progress.
+  const py = spawn(bin, [scriptPath, ...process.argv.slice(2)], {
+    stdio: ['inherit', 'pipe', 'inherit'],
+  });
 
-  let browser;
-  try {
-    browser = await chromium.connectOverCDP(CDP_URL);
-  } catch {
-    printLaunchHint();
-    process.exit(1);
-  }
-  const context = browser.contexts()[0];
-  if (!context) {
-    console.error('No browser context found over CDP.');
-    await browser.close().catch(() => {});
-    process.exit(1);
-  }
+  const db = openDb();
+  let buffer = '';
+  let count = 0;
+  let failed = 0;
 
-  console.log('Connected to Arc via CDP.');
-  try {
-    if (args.inspect) {
-      await runInspect(context);
-    } else {
-      await runSync(context, args.since);
+  const ingestLine = (line) => {
+    const trimmed = line.trim();
+    if (!trimmed) return;
+    try {
+      ingestRecord(db, JSON.parse(trimmed));
+      count++;
+    } catch (err) {
+      failed++;
+      console.error(`Failed to ingest line: ${err.message}`);
     }
-  } finally {
-    await browser.close().catch(() => {});
+  };
+
+  py.stdout.setEncoding('utf8');
+  py.stdout.on('data', (chunk) => {
+    buffer += chunk;
+    let nl;
+    while ((nl = buffer.indexOf('\n')) >= 0) {
+      ingestLine(buffer.slice(0, nl));
+      buffer = buffer.slice(nl + 1);
+    }
+  });
+
+  const code = await new Promise((resolve) => {
+    py.on('close', resolve);
+    py.on('error', (err) => {
+      console.error(`Failed to start Python (${bin}): ${err.message}`);
+      console.error('Install deps first:  pip install -r requirements.txt');
+      resolve(1);
+    });
+  });
+
+  ingestLine(buffer); // flush any trailing partial line
+  db.close();
+
+  if (code !== 0) {
+    console.error(`Sync failed (python exit ${code}). ${count} day(s) ingested before failure.`);
+    process.exit(code || 1);
   }
+  console.log(`Done. Ingested ${count} day(s)${failed ? `, ${failed} line(s) failed` : ''}.`);
 }
 
 main().catch((err) => {
