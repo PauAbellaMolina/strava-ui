@@ -145,3 +145,72 @@ covering the **pure normalizer functions** against captured JSON fixtures (the
 part with real logic). The CDP/network path is verified manually by running a
 real sync and inspecting the resulting rows — appropriate for a local,
 browser-dependent tool.
+
+---
+
+## Revision 2026-06-08: Python `garminconnect` sidecar replaces CDP fetch
+
+**Why:** As of ~March 2026, Garmin tightened Cloudflare protection — fresh
+username/password logins return `429 Too Many Requests`, and `garth` (the
+mobile-auth library most tools relied on) was deprecated. Tools that still work
+either impersonate a browser's TLS fingerprint (`curl_cffi`) or reuse a real
+browser session. The original CDP approach (below) is robust but operationally
+clunky (quit Arc, relaunch with `--remote-debugging-port`, capture token). The
+maintained Python library `garminconnect` bakes in the 2026 Cloudflare
+workaround (`curl_cffi`) plus MFA and token persistence, making it the simplest
+reliable option.
+
+**What changes:** Only the **auth + fetch** layer. Everything downstream is
+reused unchanged: `scripts/garmin-normalize.mjs` (+tests), `scripts/garmin-store.mjs`,
+`src/lib/garmin-db.ts`, `src/app/api/garmin/route.ts`, the Health page, the nav
+link. The library returns the same Garmin JSON shapes the normalizers already
+parse.
+
+**Removed:** all CDP/Playwright machinery in `scripts/garmin-sync.mjs`
+(`captureAuth`, `fetchJson`, `runInspect`, `runSync`, `connectOverCDP`).
+
+**New components:**
+
+1. **`scripts/garmin_fetch.py`** — the fetcher. Resumes from saved OAuth tokens
+   if available (`Garmin(); g.login(TOKENSTORE)`); otherwise does a one-time
+   interactive login (`input()` email + `getpass` password + `prompt_mfa`
+   callback) and saves tokens. Token store is project-local
+   `data/garmin-tokens/` (override via `GARMINTOKENS`); `data/` is already
+   git-ignored. Loops the date range and, per day, calls:
+
+   | Data | Library method |
+   |---|---|
+   | daily summary (steps, floors, intensity, calories, resting HR, stress, body battery) | `get_user_summary(date)` |
+   | sleep | `get_sleep_data(date)` |
+   | HRV | `get_hrv_data(date)` |
+   | training readiness | `get_training_readiness(date)` |
+   | VO2max | `get_max_metrics(date)` |
+
+   Per-metric errors are tolerated (→ `null`). Emits **one JSON object per day**
+   (`{date, summary, hrv, readiness, sleep, vo2}`) to stdout (NDJSON); all
+   progress and prompts go to stderr so stdout stays pure JSON. Args:
+   `--since=YYYY-MM-DD` (backfill) or `--days=N` (default 30).
+
+2. **`scripts/garmin-sync.mjs`** — rewritten as a thin orchestrator. Spawns the
+   Python fetcher (`stdio: ['inherit', 'pipe', 'inherit']` so the first-run
+   login prompts work on the terminal), reads NDJSON line-by-line, runs the
+   existing normalizers, and upserts via `garmin-store.mjs`. Picks
+   `.venv/bin/python3` if present, else `python3` (override via `GARMIN_PYTHON`).
+   `npm run garmin:sync` and `-- --since=YYYY-MM-DD` behave as before.
+
+3. **`requirements.txt`** — `garminconnect` + `curl_cffi` (unpinned: latest is
+   wanted for the current Cloudflare workarounds).
+
+**New operating flow:**
+```
+pip install -r requirements.txt    # one time
+npm run garmin:sync                 # first run prompts email/password/MFA; later runs are silent
+```
+
+**Testing:** normalizer `node:test` suite is unchanged and still the logic gate.
+`scripts/garmin_fetch.py` is syntax-checked with `python3 -m py_compile`; the
+orchestrator with `node --check`. The end-to-end fetch (which needs a real
+Garmin login) is verified manually by the user running one sync.
+
+> The CDP design described above this revision is **superseded** and kept only
+> for historical context.
